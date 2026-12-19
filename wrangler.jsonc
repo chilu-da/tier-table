@@ -1,0 +1,19 @@
+{
+  "name": "tier-table",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-01-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "tier-table",
+      "database_id": "3466afe8-dced-4b38-ab5f-99fe34a8170e",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

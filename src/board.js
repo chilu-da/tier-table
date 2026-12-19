@@ -1,0 +1,11 @@
+export const PALETTE = ["#DF9794","#E5B481","#DAC889","#A7C7A1","#9ABBD3","#AFABD2"];
+export const uid = () => crypto.randomUUID();
+export function initialBoard() {return {title:"Tier表",ranks:["S","A","B","C","D"].map((name,i)=>({id:uid(),name,color:PALETTE[i],items:[]})),unranked:[]};}
+export function pool(board,rankId) {return rankId ? board.ranks.find(r=>r.id===rankId)?.items : board.unranked;}
+export function itemsAt(board,id,fn){if(!id)return {...board,unranked:fn(board.unranked)};return {...board,ranks:board.ranks.map(r=>r.id===id?{...r,items:fn(r.items)}:r)};}
+export function locate(board,id){for(const bucket of [...board.ranks,{id:"",items:board.unranked}]){const item=bucket.items.find(x=>x.id===id);if(item)return {item,bucket:bucket.id};}return null;}
+export function moveItem(board,id,dest,before,rename){const hit=locate(board,id);if(!hit||!pool(board,dest)||id===before)return board;const item={...hit.item,name:rename??hit.item.name};if(hit.bucket===dest && before===undefined && rename!==undefined)return itemsAt(board,dest,x=>x.map(i=>i.id===id?item:i));const next=itemsAt(board,hit.bucket,x=>x.filter(i=>i.id!==id));return itemsAt(next,dest,x=>{const i=before?x.findIndex(v=>v.id===before):-1;return i<0?[...x,item]:[...x.slice(0,i),item,...x.slice(i)];});}
+export function removeRank(board,id){const r=board.ranks.find(r=>r.id===id);if(!r)return board;return {...board,ranks:board.ranks.filter(r=>r.id!==id),unranked:[...board.unranked,...r.items]};}
+export function shiftRank(board,id,delta){const ranks=[...board.ranks],i=ranks.findIndex(r=>r.id===id),j=i+delta;if(i<0||j<0||j>=ranks.length)return board;[ranks[i],ranks[j]]=[ranks[j],ranks[i]];return {...board,ranks};}
+export function isBoard(b){const ids=new Set();const identifiable=x=>{if(!x||typeof x.id!=="string"||!x.id||ids.has(x.id)||typeof x.name!=="string"||!x.name.trim())return false;ids.add(x.id);return true;};return !!(b&&typeof b.title==="string"&&b.title.trim()&&Array.isArray(b.ranks)&&Array.isArray(b.unranked)&&b.ranks.every(r=>identifiable(r)&&/^#[a-fA-F0-9]{6}$/.test(r.color)&&Array.isArray(r.items)&&r.items.every(identifiable))&&b.unranked.every(identifiable));}
+export function ink(hex){const [r,g,b]=hex.slice(1).match(/../g).map(x=>parseInt(x,16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);return .2126*r+.7152*g+.0722*b>.179?"#060606":"#fff";}

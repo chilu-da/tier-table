@@ -1,0 +1,9 @@
+CREATE TABLE boards (
+  id TEXT PRIMARY KEY,
+  owner_hash TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK (mode IN ('view','edit')),
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+  snapshot TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
