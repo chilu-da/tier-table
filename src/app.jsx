@@ -2,6 +2,7 @@ import React,{useEffect,useState,useRef} from "react";
 import {createRoot} from "react-dom/client";
 import {Dialog} from "radix-ui";
 import {ImageDown,FileDown,FileUp,Pencil,Plus,MoreHorizontal,X,ArrowUp,ArrowDown,Trash2,Inbox,Save,RotateCw,GripVertical,Undo2,ChevronDown} from "lucide-react";
+import {bindTouchDrag} from "./touch-drag";
 import {SharedLoader,Share,api} from "./shared";
 import {Button} from "./components/ui/button";
 import {Input} from "./components/ui/input";
@@ -16,10 +17,19 @@ function App({remote=null,onRemote}){
  const locked=!!remote&&remote.mode==="view"&&!remote.isOwner;
  const [unsaved,setUnsaved]=useState(false),[writing,setWriting]=useState(false),[refreshNeeded,setRefreshNeeded]=useState(false);
  const [board,setBoard]=useState(()=>remote?.board||defaultBoard()),[undo,setUndo]=useState([]),[dlg,setDlg]=useState(null),[error,setError]=useState(""),[persistError,setPersistError]=useState(false),[busy,setBusy]=useState(false),[drag,setDrag]=useState(null),[over,setOver]=useState(null),[entry,setEntry]=useState("");
+ const shell=useRef(null),touchCommit=useRef(null);
  const inputFile=useRef(null),entryRef=useRef(null),lastFocus=useRef(null);
  useEffect(()=>{if(!remote){try{localStorage.setItem(KEY,JSON.stringify(board));setPersistError(false);}catch{setPersistError(true);}}document.title=board.title==="Tier表"?"Tier表":board.title+" | Tier表";},[board]);
  const edit=b=>{if(!locked&&!writing&&b!==board){if(remote)setUnsaved(true);setUndo(prev=>[...prev.slice(-19),board]);setBoard(b);}};
  useEffect(()=>{if(!remote||!unsaved)return;const prevent=e=>{e.preventDefault();e.returnValue="";};window.addEventListener("beforeunload",prevent);return()=>window.removeEventListener("beforeunload",prevent);},[remote,unsaved]);
+ touchCommit.current=(id,target)=>{if(target)edit(moveItem(board,id,target.bucket,target.before));};
+ useEffect(()=>{
+   if(locked||writing)return;
+   return bindTouchDrag(shell.current,{
+     start:setDrag,hover:setOver,
+     finish:(id,target)=>{setDrag(null);setOver(null);touchCommit.current(id,target);}
+   });
+ },[locked,writing]);
  const saveShared=async()=>{setWriting(true);setError("");try{const next=await api(remote.id,"PUT",{board,version:remote.version});onRemote(next);setUnsaved(false);setRefreshNeeded(false);}catch(e){setError(e.message);if(e.status===403||e.status===409)setRefreshNeeded(true);}finally{setWriting(false);}};
  const readShared=async()=>{setWriting(true);try{const next=await api(remote.id);setUndo([]);onRemote(next);setBoard(next.board);setUnsaved(false);setRefreshNeeded(false);setError("");}catch(e){setError(e.message);}finally{setWriting(false);close();}};
  const open=d=>{lastFocus.current=document.activeElement;setDlg(d);};
@@ -29,8 +39,8 @@ function App({remote=null,onRemote}){
  const showItem=id=>{const h=locate(board,id);if(h)open({type:"item",id,name:h.item.name,dest:h.bucket});};
  const showRank=(r)=>open({type:"rank",id:r?.id||"",name:r?.name||"",color:r?.color||PALETTE[board.ranks.length%PALETTE.length]});
  const drop=(e,bucket,before)=>{e.preventDefault();e.stopPropagation();if(drag)edit(moveItem(board,drag,bucket,before));setDrag(null);setOver(null);};
- const zone=id=>({onDragOver:e=>{if(drag){e.preventDefault();e.dataTransfer.dropEffect="move";setOver(id);}},onDrop:e=>drop(e,id)});
- const chips=(list,bucket)=>list.map(item=>(locked||writing)?<span className="item-chip" key={item.id}>{item.name}</span>:<button type="button" className={"item-chip"+(drag===item.id?" dragging":"")} key={item.id} draggable onDragStart={e=>{setDrag(item.id);e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain",item.id);}} onDragEnd={()=>{setDrag(null);setOver(null);}} onDrop={e=>drop(e,bucket,item.id)} onClick={()=>showItem(item.id)} aria-label={item.name+"を編集"}><GripVertical size={12} aria-hidden="true"/><span>{item.name}</span></button>);
+ const zone=id=>({"data-bucket":id,onDragOver:e=>{if(drag){e.preventDefault();e.dataTransfer.dropEffect="move";setOver(id);}},onDrop:e=>drop(e,id)});
+ const chips=(list,bucket)=>list.map(item=>(locked||writing)?<span className="item-chip" key={item.id}>{item.name}</span>:<button type="button" className={"item-chip"+(drag===item.id?" dragging":"")} key={item.id} data-item={item.id} draggable onDragStart={e=>{if(e.defaultPrevented)return;setDrag(item.id);e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain",item.id);}} onDragEnd={()=>{setDrag(null);setOver(null);}} onDrop={e=>drop(e,bucket,item.id)} onClick={()=>showItem(item.id)} aria-label={item.name+"を編集"}><span className="item-grip" aria-hidden="true"><GripVertical size={14}/></span><span>{item.name}</span></button>);
  const save=e=>{e.preventDefault();const name=dlg.name?.trim();if(!name)return;
  if(dlg.type==="title")edit({...board,title:name});
  if(dlg.type==="rank"){const {id,color}=dlg;edit({...board,ranks:id?board.ranks.map(r=>r.id===id?{...r,name,color}:r):[...board.ranks,{id:uid(),name,color,items:[]}]});}
@@ -39,7 +49,7 @@ function App({remote=null,onRemote}){
  const readFile=async e=>{const f=e.target.files?.[0];e.target.value="";if(!f)return;try{if(f.size>2_000_000)throw new Error("2 MB以下のMarkdownを選んでください。");const incoming=parseMarkdown(await f.text());if(!isBoard(incoming))throw new Error("ランクまたは項目を読み取れませんでした。");setError("");const untouched=!board.unranked.length&&board.title==="Tier表"&&board.ranks.length===5&&board.ranks.every((r,i)=>r.items.length===0&&r.name===["S","A","B","C","D"][i]&&r.color.toLowerCase()===PALETTE[i].toLowerCase());if(untouched)edit(incoming);else open({type:"import",incoming});}catch(err){setError(err.message||"Markdownを読み込めませんでした。");}};
  const exportFile=async type=>{try{setBusy(true);setError("");const blob=type==="png"?await renderPNG(board):new Blob([serializeMarkdown(board)],{type:"text/markdown;charset=utf-8"});download(blob,fileName(board.title)+"."+type);}catch(err){setError(err.message||"ファイルを書き出せませんでした。");}finally{setBusy(false);}};
  const dtitle=dlg?({title:"表の名前",item:"項目を編集",rank:dlg.id?"ランクを編集":"ランクを追加",remove:"項目を削除",removeRank:"ランクを削除",import:"表を読み込む",reload:"最新版を読み込む"})[dlg.type]:"";
- return <main className="app-shell">
+ return <main className="app-shell" ref={shell}>
  <header className="main-head"><div className="headline"><h1>{board.title}</h1>{!locked&&<IButton disabled={writing} label="表の名前を変更" icon={Pencil} className="subtle" onClick={()=>open({type:"title",name:board.title})}/>}</div>
  <nav className="tools" aria-label="ファイル操作">{!locked&&<IButton label="元に戻す" icon={Undo2} disabled={!undo.length||writing} onClick={()=>{if(remote)setUnsaved(true);setBoard(undo.at(-1));setUndo(undo.slice(0,-1));}}/>}<span className="tool-sep" aria-hidden="true"/>{!locked&&<IButton disabled={writing} label="Markdownを読み込む" icon={FileUp} onClick={()=>inputFile.current.click()}/>}<IButton label="Markdownを書き出す" icon={FileDown} onClick={()=>exportFile("md")}/><IButton label="PNG画像を書き出す" icon={ImageDown} disabled={busy} onClick={()=>exportFile("png")}/><Share board={board} remote={remote} onRemote={onRemote} dirty={unsaved||writing}/>{remote&&!locked&&unsaved&&<IButton label="共有表に保存" icon={Save} disabled={writing||refreshNeeded} onClick={saveShared}/>}<input hidden ref={inputFile} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={readFile}/></nav></header>
  {remote&&<div className="share-status">{locked?"閲覧のみ":unsaved?"未保存の変更":"共有中"}</div>}
