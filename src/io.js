@@ -114,6 +114,22 @@ export function parseMarkdown(source) {
   return board;
 }
 
+// Whole pasted code blocks are commonly copied from chat. File parsing still ignores example fences.
+export function parsePastedMarkdown(source) {
+  if (typeof source !== "string" || new Blob([source]).size > 2_000_000) throw Error("2 MB以下のMarkdownを指定してください。");
+  let lines = source.trim().replace(/\r\n?/g,"\n").split("\n");
+  const opener = /^ {0,3}(`{3,}|~{3,})[ \t]*(?:md|markdown)?[ \t]*$/i.exec(lines[0]);
+  if (opener && lines.length > 2) {
+    const ends = line => { const s=line.trim(); return s.length >= opener[1].length && [...s].every(c => c === opener[1][0]); };
+    if (lines.findIndex((line,i)=>i>0 && ends(line)) === lines.length-1) lines = lines.slice(1,-1);
+  }
+  const nonblank = lines.map(s=>s.trim()).filter(Boolean);
+  if (!nonblank.length) throw Error("Markdownを入力してください。");
+  const candidates = nonblank.every(s=> /^(?:[-+*]|\d+[.)])\s+\S/.test(s));
+  if (candidates) return {mode:"append",board:parseMarkdown("## 候補\n"+lines.join("\n"))};
+  return {mode:"replace",board:parseMarkdown(lines.join("\n"))};
+}
+
 const FACE = '"Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif';
 const font = (size, weight) => `${weight} ${size}px ${FACE}`;
 const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("ja", { granularity:"grapheme" }) : null;

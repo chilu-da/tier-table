@@ -39,3 +39,5 @@ button.item-chip,.touch-ghost{-webkit-user-select:none;user-select:none;-webkit-
 .item-grip{display:inline-flex;align-items:center;justify-content:center;flex:none;touch-action:none;cursor:grab}
 .touch-ghost{position:fixed;top:0;left:0;z-index:10;pointer-events:none;opacity:.95;box-shadow:0 4px 14px #0008;will-change:transform}
 @media(any-pointer:coarse){button.item-chip{min-height:44px;padding:0 10px 0 0;gap:0}.item-grip{width:40px;min-height:44px}.item-grip svg{width:16px;height:16px}}
+
+.md-text{min-width:0;width:100%;min-height:7rem;height:clamp(7rem,25dvh,14rem);resize:vertical;border:1px solid #454545;border-radius:6px;background:#141414;padding:.65rem .8rem;color:inherit;font:400 16px/1.5 ui-monospace,monospace}.md-actions{flex-wrap:wrap;justify-content:space-between}.md-file{display:inline-flex;position:relative;align-items:center;justify-content:center;border:1px solid #454545;border-radius:6px;padding:0 .9rem;min-height:2.25rem;font-size:14px;cursor:pointer}.md-file input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}.md-file:focus-within{outline:2px solid #d4d4ce;outline-offset:3px}

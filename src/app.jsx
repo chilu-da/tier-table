@@ -7,7 +7,7 @@ import {SharedLoader,Share,api} from "./shared";
 import {Button} from "./components/ui/button";
 import {Input} from "./components/ui/input";
 import {PALETTE,uid,initialBoard,pool,itemsAt,locate,moveItem,removeRank,shiftRank,isBoard,ink} from "./board";
-import {parseMarkdown,serializeMarkdown,renderPNG} from "./io";
+import {parseMarkdown,parsePastedMarkdown,serializeMarkdown,renderPNG} from "./io";
 const KEY="tier-table/board/1";
 const defaultBoard=()=>{try{const b=JSON.parse(localStorage.getItem(KEY));if(isBoard(b))return b;}catch{}return initialBoard();};
 function IButton({label,icon:Icon,...rest}){return <Button type="button" variant="ghost" size="icon" aria-label={label} title={label} {...rest}><Icon aria-hidden="true"/></Button>;}
@@ -18,7 +18,7 @@ function App({remote=null,onRemote}){
  const [unsaved,setUnsaved]=useState(false),[writing,setWriting]=useState(false),[refreshNeeded,setRefreshNeeded]=useState(false);
  const [board,setBoard]=useState(()=>remote?.board||defaultBoard()),[undo,setUndo]=useState([]),[dlg,setDlg]=useState(null),[error,setError]=useState(""),[persistError,setPersistError]=useState(false),[busy,setBusy]=useState(false),[drag,setDrag]=useState(null),[over,setOver]=useState(null),[entry,setEntry]=useState("");
  const shell=useRef(null),touchCommit=useRef(null);
- const inputFile=useRef(null),entryRef=useRef(null),lastFocus=useRef(null);
+ const exportText=useRef(null),entryRef=useRef(null),lastFocus=useRef(null);
  useEffect(()=>{if(!remote){try{localStorage.setItem(KEY,JSON.stringify(board));setPersistError(false);}catch{setPersistError(true);}}document.title=board.title==="Tier表"?"Tier表":board.title+" | Tier表";},[board]);
  const edit=b=>{if(!locked&&!writing&&b!==board){if(remote)setUnsaved(true);setUndo(prev=>[...prev.slice(-19),board]);setBoard(b);}};
  useEffect(()=>{if(!remote||!unsaved)return;const prevent=e=>{e.preventDefault();e.returnValue="";};window.addEventListener("beforeunload",prevent);return()=>window.removeEventListener("beforeunload",prevent);},[remote,unsaved]);
@@ -46,12 +46,35 @@ function App({remote=null,onRemote}){
  if(dlg.type==="rank"){const {id,color}=dlg;edit({...board,ranks:id?board.ranks.map(r=>r.id===id?{...r,name,color}:r):[...board.ranks,{id:uid(),name,color,items:[]}]});}
  if(dlg.type==="item")edit(moveItem(board,dlg.id,dlg.dest,undefined,name));
  close();};
- const readFile=async e=>{const f=e.target.files?.[0];e.target.value="";if(!f)return;try{if(f.size>2_000_000)throw new Error("2 MB以下のMarkdownを選んでください。");const incoming=parseMarkdown(await f.text());if(!isBoard(incoming))throw new Error("ランクまたは項目を読み取れませんでした。");setError("");const untouched=!board.unranked.length&&board.title==="Tier表"&&board.ranks.length===5&&board.ranks.every((r,i)=>r.items.length===0&&r.name===["S","A","B","C","D"][i]&&r.color.toLowerCase()===PALETTE[i].toLowerCase());if(untouched)edit(incoming);else open({type:"import",incoming});}catch(err){setError(err.message||"Markdownを読み込めませんでした。");}};
+ const importSource=(source,pasted=false)=>{
+   if(locked||writing)return;
+   if(new Blob([source]).size>2_000_000)throw new Error("2 MB以下のMarkdownを指定してください。");
+   const parsed=pasted?parsePastedMarkdown(source):{mode:"replace",board:parseMarkdown(source)};
+   const incoming=parsed.board;
+   if(parsed.mode==="append"){
+     const count=board.ranks.reduce((n,r)=>n+r.items.length,board.unranked.length);
+     if(count+incoming.unranked.length>5000)throw new Error("項目は合計5,000件までです。");
+     setError("");edit({...board,unranked:[...board.unranked,...incoming.unranked]});close();return;
+   }
+   if(!isBoard(incoming))throw new Error("ランクまたは項目を読み取れませんでした。");
+   const untouched=!board.unranked.length&&board.title==="Tier表"&&board.ranks.length===5&&board.ranks.every((r,i)=>r.items.length===0&&r.name===["S","A","B","C","D"][i]&&r.color.toLowerCase()===PALETTE[i].toLowerCase());
+   setError("");
+   if(untouched){edit(incoming);close();}else setDlg({type:"import",incoming});
+ };
+ const readFile=async e=>{const f=e.target.files?.[0];e.target.value="";if(!f)return;
+   try{if(f.size>2_000_000)throw new Error("2 MB以下のMarkdownを指定してください。");importSource(await f.text());}
+   catch(err){setDlg(d=>d?.type==="readMd"?{...d,problem:err.message||"ファイルを読み込めませんでした。"}:d);}
+ };
+ const readPasted=e=>{e.preventDefault();try{importSource(dlg.text,true);}catch(err){update({problem:err.message||"Markdownを読み込めませんでした。"});}};
+ const copyMarkdown=async()=>{const field=exportText.current;if(!field)return;
+   try{await navigator.clipboard.writeText(field.value);if(field.isConnected)update({copied:true,problem:""});}
+   catch{if(!field.isConnected)return;field.focus();field.select();update({copied:false,problem:"自動コピーできません。テキストを選択してコピーしてください。"});}
+ };
  const exportFile=async type=>{try{setBusy(true);setError("");const blob=type==="png"?await renderPNG(board):new Blob([serializeMarkdown(board)],{type:"text/markdown;charset=utf-8"});download(blob,fileName(board.title)+"."+type);}catch(err){setError(err.message||"ファイルを書き出せませんでした。");}finally{setBusy(false);}};
- const dtitle=dlg?({title:"表の名前",item:"項目を編集",rank:dlg.id?"ランクを編集":"ランクを追加",remove:"項目を削除",removeRank:"ランクを削除",import:"表を読み込む",reload:"最新版を読み込む"})[dlg.type]:"";
+ const dtitle=dlg?({title:"表の名前",item:"項目を編集",rank:dlg.id?"ランクを編集":"ランクを追加",remove:"項目を削除",removeRank:"ランクを削除",import:"表を読み込む",reload:"最新版を読み込む",readMd:"Markdownを読み込む",writeMd:"Markdownを書き出す"})[dlg.type]:"";
  return <main className="app-shell" ref={shell}>
  <header className="main-head"><div className="headline"><h1>{board.title}</h1>{!locked&&<IButton disabled={writing} label="表の名前を変更" icon={Pencil} className="subtle" onClick={()=>open({type:"title",name:board.title})}/>}</div>
- <nav className="tools" aria-label="ファイル操作">{!locked&&<IButton label="元に戻す" icon={Undo2} disabled={!undo.length||writing} onClick={()=>{if(remote)setUnsaved(true);setBoard(undo.at(-1));setUndo(undo.slice(0,-1));}}/>}<span className="tool-sep" aria-hidden="true"/>{!locked&&<IButton disabled={writing} label="Markdownを読み込む" icon={FileUp} onClick={()=>inputFile.current.click()}/>}<IButton label="Markdownを書き出す" icon={FileDown} onClick={()=>exportFile("md")}/><IButton label="PNG画像を書き出す" icon={ImageDown} disabled={busy} onClick={()=>exportFile("png")}/><Share board={board} remote={remote} onRemote={onRemote} dirty={unsaved||writing}/>{remote&&!locked&&unsaved&&<IButton label="共有表に保存" icon={Save} disabled={writing||refreshNeeded} onClick={saveShared}/>}<input hidden ref={inputFile} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={readFile}/></nav></header>
+ <nav className="tools" aria-label="ファイル操作">{!locked&&<IButton label="元に戻す" icon={Undo2} disabled={!undo.length||writing} onClick={()=>{if(remote)setUnsaved(true);setBoard(undo.at(-1));setUndo(undo.slice(0,-1));}}/>}<span className="tool-sep" aria-hidden="true"/>{!locked&&<IButton disabled={writing} label="Markdownを読み込む" icon={FileUp} onClick={()=>open({type:"readMd",text:"",problem:""})}/>}<IButton label="Markdownを書き出す" icon={FileDown} onClick={()=>open({type:"writeMd",text:serializeMarkdown(board),copied:false,problem:""})}/><IButton label="PNG画像を書き出す" icon={ImageDown} disabled={busy} onClick={()=>exportFile("png")}/><Share board={board} remote={remote} onRemote={onRemote} dirty={unsaved||writing}/>{remote&&!locked&&unsaved&&<IButton label="共有表に保存" icon={Save} disabled={writing||refreshNeeded} onClick={saveShared}/>}</nav></header>
  {remote&&<div className="share-status">{locked?"閲覧のみ":unsaved?"未保存の変更":"共有中"}</div>}
  {error&&<div className="notice" role="alert">{error}{refreshNeeded&&<Button variant="outline" onClick={()=>open({type:"reload"})}><RotateCw/>最新版</Button>}{!refreshNeeded&&<IButton label="閉じる" icon={X} onClick={()=>setError("")}/>}</div>}
  {persistError&&<p className="notice" role="alert">このブラウザに保存できません。閉じる前にMarkdownを書き出してください。</p>}
@@ -60,7 +83,15 @@ function App({remote=null,onRemote}){
  <section className={"pool"+(drag&&over===""?" drop-active":"")} aria-label="未分類" {...zone("")}><div className="pool-head"><h2><Inbox size={17} aria-hidden="true"/>未分類</h2><span className="count" aria-label={board.unranked.length+"件"}>{board.unranked.length}</span></div><div className="pool-body">{board.unranked.length>0&&<div className="pool-chips chip-list">{chips(board.unranked,"")}</div>}
  {!locked&&<form className="entry" onSubmit={addItem}><label htmlFor="entry">項目名</label><div className="entry-field"><Input id="entry" ref={entryRef} disabled={writing} value={entry} onChange={e=>setEntry(e.target.value)}/><IButton label="項目を追加" icon={Plus} disabled={!entry.trim()||writing} type="submit"/></div></form>}</div></section>
  <Dialog.Root open={!!dlg} onOpenChange={v=>{if(!v)close();}}>{dlg&&<Dialog.Portal><Dialog.Overlay className="overlay"/><Dialog.Content className="dialog" aria-describedby={["remove","removeRank","import","reload"].includes(dlg.type)?"dialog-hint":undefined} onCloseAutoFocus={e=>{e.preventDefault();if(lastFocus.current?.isConnected)lastFocus.current.focus();else entryRef.current?.focus();}}><div className="dialog-heading"><Dialog.Title>{dtitle}</Dialog.Title><IButton label="閉じる" icon={X} onClick={close}/></div>
- {["title","rank","item"].includes(dlg.type)?<form onSubmit={save}><label className="field"><span>{dlg.type==="rank"?"ランク名":dlg.type==="item"?"項目名":"タイトル"}</span><Input autoFocus value={dlg.name} required onFocus={e=>e.target.select()} onChange={e=>update({name:e.target.value})}/></label>
+ {dlg.type==="readMd"?<form onSubmit={readPasted}>
+ <label className="field"><span>Markdownテキスト</span><textarea className="md-text" spellCheck={false} autoCapitalize="off" value={dlg.text} placeholder={"## S\n- 項目名"} onChange={e=>update({text:e.target.value,problem:""})}/></label>
+ {dlg.problem&&<p className="share-error" role="alert">{dlg.problem}</p>}
+ <div className="actions md-actions"><label className="md-file"><span>ファイルを選ぶ</span><input type="file" aria-label="Markdownファイルを選ぶ" accept=".md,.markdown,.txt,text/markdown,text/plain" onChange={readFile}/></label><Button type="submit" disabled={!dlg.text.trim()||locked||writing}>読み込む</Button></div>
+ </form>:dlg.type==="writeMd"?<>
+ <label className="field"><span>Markdownテキスト</span><textarea className="md-text" readOnly ref={exportText} spellCheck={false} value={dlg.text}/></label>
+ {dlg.problem&&<p className="share-error" role="alert">{dlg.problem}</p>}
+ <div className="actions md-actions"><Button variant="outline" disabled={busy} onClick={()=>exportFile("md")}>ファイルを保存</Button><Button onClick={copyMarkdown}>{dlg.copied?"コピーしました":"コピー"}</Button></div><span role="status" className="sr-only">{dlg.copied?"Markdownをコピーしました":""}</span>
+ </>:["title","rank","item"].includes(dlg.type)?<form onSubmit={save}><label className="field"><span>{dlg.type==="rank"?"ランク名":dlg.type==="item"?"項目名":"タイトル"}</span><Input autoFocus value={dlg.name} required onFocus={e=>e.target.select()} onChange={e=>update({name:e.target.value})}/></label>
  {dlg.type==="rank"&&<><div className="field"><span>色</span><div className="colors">{PALETTE.map(c=><button type="button" key={c} style={{background:c}} aria-label={c} title={c} aria-pressed={dlg.color.toLowerCase()===c.toLowerCase()} onClick={()=>update({color:c})}/>) }<input type="color" aria-label="色を選ぶ" value={dlg.color} onChange={e=>update({color:e.target.value})}/></div></div>{dlg.id&&<div className="rank-order"><span>並び順</span><div><IButton label="上に移動" icon={ArrowUp} disabled={board.ranks[0]?.id===dlg.id} onClick={()=>edit(shiftRank(board,dlg.id,-1))}/><span aria-live="polite">{board.ranks.findIndex(r=>r.id===dlg.id)+1} / {board.ranks.length}</span><IButton label="下に移動" icon={ArrowDown} disabled={board.ranks.at(-1)?.id===dlg.id} onClick={()=>edit(shiftRank(board,dlg.id,1))}/></div></div>}</>}
  {dlg.type==="item"&&<label className="field"><span>移動先</span><div className="selectwrap"><select value={dlg.dest} onChange={e=>update({dest:e.target.value})}><option value="">未分類</option>{board.ranks.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select><ChevronDown size={15} aria-hidden="true"/></div></label>}
  <div className="actions">{dlg.id&&<IButton className="delete-btn" label={dlg.type==="rank"?"ランクを削除":"項目を削除"} icon={Trash2} onClick={()=>update({type:dlg.type==="rank"?"removeRank":"remove"})}/>}<Button type="submit" disabled={!dlg.name.trim()}>{dlg.type==="rank"&&!dlg.id?"追加":"保存"}</Button></div></form>:<><Dialog.Description id="dialog-hint">{dlg.type==="remove"?("「"+locate(board,dlg.id)?.item.name+"」を表から削除します。"):dlg.type==="removeRank"?("「"+board.ranks.find(r=>r.id===dlg.id)?.name+"」を削除します。ランク内の項目は未分類に戻ります。"):dlg.type==="reload"?"未保存の変更を破棄して、共有表を読み直します。":("今の表を「"+dlg.incoming.title+"」に置き換えます。")}</Dialog.Description><div className="actions"><Button variant="outline" onClick={close}>キャンセル</Button><Button onClick={()=>{if(dlg.type==="reload"){readShared();return;}if(dlg.type==="remove"){const h=locate(board,dlg.id);if(h)edit(itemsAt(board,h.bucket,items=>items.filter(i=>i.id!==dlg.id)));}else if(dlg.type==="removeRank")edit(removeRank(board,dlg.id));else edit(dlg.incoming);close();}}>{["import","reload"].includes(dlg.type)?"読み込む":"削除"}</Button></div></>}
