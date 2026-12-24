@@ -46,3 +46,5 @@ npm run preview
 `npm run preview` は編集画面のみの静的プレビューです。共有も試す場合はビルド後、`npx wrangler d1 migrations apply tier-table --local`、`npx wrangler dev` を実行してください。
 
 公開時は `wrangler.jsonc` のD1バインディングを対象アカウントの `tier-table` に合わせ、`npx wrangler d1 migrations apply tier-table --remote`、`npx wrangler deploy` の順に実行します。WorkerがAPIを、Static Assetsが `dist/` を配信します。
+
+本番環境は Cloudflare Workers Builds と GitHub の `main` ブランチを連携し、テストとビルドの成功後に自動デプロイします。既存の D1 バインディングと環境変数は維持します。DB スキーマ変更がある場合は別途マイグレーションを確認して適用してください。
