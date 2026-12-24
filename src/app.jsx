@@ -1,7 +1,8 @@
-import React,{useEffect,useState,useRef} from "react";
+import React,{useEffect,useState,useRef,useReducer} from "react";
 import {createRoot} from "react-dom/client";
 import {Dialog} from "radix-ui";
-import {Image as ImageDown,FileArrowDown as FileDown,FileArrowUp as FileUp,FilePlus,PencilSimple as Pencil,Plus,DotsThree as MoreHorizontal,X,ArrowUp,ArrowDown,Trash as Trash2,Tray as Inbox,FloppyDisk as Save,ArrowClockwise as RotateCw,DotsSixVertical as GripVertical,ArrowUUpLeft as Undo2,CaretDown as ChevronDown} from "@phosphor-icons/react";
+import {Image as ImageDown,FileArrowDown as FileDown,FileArrowUp as FileUp,FilePlus,PencilSimple as Pencil,Plus,DotsThree as MoreHorizontal,X,ArrowUp,ArrowDown,Trash as Trash2,Tray as Inbox,FloppyDisk as Save,ArrowClockwise as RotateCw,DotsSixVertical as GripVertical,ArrowUUpLeft as Undo2,ArrowUUpRight as Redo2,CaretDown as ChevronDown} from "@phosphor-icons/react";
+import {newHistory,historyReducer} from "./history";
 import {bindTouchDrag} from "./touch-drag";
 import {SharedLoader,Share,api} from "./shared";
 import {Button} from "./components/ui/button";
@@ -16,11 +17,13 @@ function fileName(name){return name.replace(/[\\/:*?"<>|\u0000-\u001f]/g,"_").re
 function App({remote=null,onRemote}){
  const locked=!!remote&&remote.mode==="view"&&!remote.isOwner;
  const [unsaved,setUnsaved]=useState(false),[writing,setWriting]=useState(false),[refreshNeeded,setRefreshNeeded]=useState(false);
- const [board,setBoard]=useState(()=>remote?.board||defaultBoard()),[undo,setUndo]=useState([]),[dlg,setDlg]=useState(null),[error,setError]=useState(""),[persistError,setPersistError]=useState(false),[busy,setBusy]=useState(false),[drag,setDrag]=useState(null),[over,setOver]=useState(null),[entry,setEntry]=useState("");
+ const [history,dispatchHistory]=useReducer(historyReducer,null,()=>newHistory(remote?.board||defaultBoard()));
+ const {present:board,past:undo,future:redo}=history;
+ const [dlg,setDlg]=useState(null),[error,setError]=useState(""),[persistError,setPersistError]=useState(false),[busy,setBusy]=useState(false),[drag,setDrag]=useState(null),[over,setOver]=useState(null),[entry,setEntry]=useState("");
  const shell=useRef(null),touchCommit=useRef(null);
  const exportText=useRef(null),entryRef=useRef(null),lastFocus=useRef(null);
  useEffect(()=>{if(!remote){try{localStorage.setItem(KEY,JSON.stringify(board));setPersistError(false);}catch{setPersistError(true);}}document.title=board.title==="Tier表"?"Tier表":board.title+" | Tier表";},[board]);
- const edit=b=>{if(!locked&&!writing&&b!==board){if(remote)setUnsaved(true);setUndo(prev=>[...prev.slice(-19),board]);setBoard(b);}};
+ const edit=b=>{if(!locked&&!writing&&b!==board){if(remote)setUnsaved(true);dispatchHistory({type:"edit",board:b});}};
  useEffect(()=>{if(!remote||!unsaved)return;const prevent=e=>{e.preventDefault();e.returnValue="";};window.addEventListener("beforeunload",prevent);return()=>window.removeEventListener("beforeunload",prevent);},[remote,unsaved]);
  touchCommit.current=(id,target)=>{if(target)edit(moveItem(board,id,target.bucket,target.before));};
  useEffect(()=>{
@@ -31,7 +34,8 @@ function App({remote=null,onRemote}){
    });
  },[locked,writing]);
  const saveShared=async()=>{setWriting(true);setError("");try{const next=await api(remote.id,"PUT",{board,version:remote.version});onRemote(next);setUnsaved(false);setRefreshNeeded(false);}catch(e){setError(e.message);if(e.status===403||e.status===409)setRefreshNeeded(true);}finally{setWriting(false);}};
- const readShared=async()=>{setWriting(true);try{const next=await api(remote.id);setUndo([]);onRemote(next);setBoard(next.board);setUnsaved(false);setRefreshNeeded(false);setError("");}catch(e){setError(e.message);}finally{setWriting(false);close();}};
+ const readShared=async()=>{setWriting(true);try{const next=await api(remote.id);onRemote(next);dispatchHistory({type:"reset",board:next.board});setUnsaved(false);setRefreshNeeded(false);setError("");}catch(e){setError(e.message);}finally{setWriting(false);close();}};
+ const stepHistory=type=>{if(locked||writing||!(type==="undo"?undo:redo).length)return;if(remote)setUnsaved(true);dispatchHistory({type});};
  const open=d=>{lastFocus.current=document.activeElement;setDlg(d);};
  const close=()=>setDlg(null);
  const update=partial=>setDlg(d=>({...d,...partial}));
@@ -74,7 +78,7 @@ function App({remote=null,onRemote}){
  const dtitle=dlg?({title:"表の名前",item:"項目を編集",rank:dlg.id?"ランクを編集":"ランクを追加",remove:"項目を削除",removeRank:"ランクを削除",import:"表を読み込む",reload:"最新版を読み込む",newBoard:"新規作成",readMd:"Markdownを読み込む",writeMd:"Markdownを書き出す"})[dlg.type]:"";
  return <main className="app-shell" ref={shell}>
  <header className="main-head"><div className="headline"><img className="brand-mark" src="/brand.svg" width="48" height="48" alt=""/><h1>{board.title}</h1>{!locked&&<IButton disabled={writing} label="表の名前を変更" icon={Pencil} className="subtle" onClick={()=>open({type:"title",name:board.title})}/>}</div>
- <nav className="tools" aria-label="ファイル操作">{!remote&&<IButton label="新規作成" icon={FilePlus} onClick={()=>open({type:"newBoard"})}/>}{!locked&&<IButton label="元に戻す" icon={Undo2} disabled={!undo.length||writing} onClick={()=>{if(remote)setUnsaved(true);setBoard(undo.at(-1));setUndo(undo.slice(0,-1));}}/>}<span className="tool-sep" aria-hidden="true"/>{!locked&&<IButton disabled={writing} label="Markdownを読み込む" icon={FileUp} onClick={()=>open({type:"readMd",text:"",problem:""})}/>}<IButton label="Markdownを書き出す" icon={FileDown} onClick={()=>open({type:"writeMd",text:serializeMarkdown(board),copied:false,problem:""})}/><IButton label="PNG画像を書き出す" icon={ImageDown} disabled={busy} onClick={()=>exportFile("png")}/><Share board={board} remote={remote} onRemote={onRemote} dirty={unsaved||writing}/>{remote&&!locked&&unsaved&&<IButton label="共有表に保存" icon={Save} disabled={writing||refreshNeeded} onClick={saveShared}/>}</nav></header>
+ <nav className="tools" aria-label="ファイル操作">{!remote&&<IButton label="新規作成" icon={FilePlus} onClick={()=>open({type:"newBoard"})}/>}{!locked&&<div className="history-tools"><IButton label="元に戻す" icon={Undo2} disabled={!undo.length||writing} onClick={()=>stepHistory("undo")}/><IButton label="やり直す" icon={Redo2} disabled={!redo.length||writing} onClick={()=>stepHistory("redo")}/></div>}<span className="tool-sep" aria-hidden="true"/>{!locked&&<IButton disabled={writing} label="Markdownを読み込む" icon={FileUp} onClick={()=>open({type:"readMd",text:"",problem:""})}/>}<IButton label="Markdownを書き出す" icon={FileDown} onClick={()=>open({type:"writeMd",text:serializeMarkdown(board),copied:false,problem:""})}/><IButton label="PNG画像を書き出す" icon={ImageDown} disabled={busy} onClick={()=>exportFile("png")}/><Share board={board} remote={remote} onRemote={onRemote} dirty={unsaved||writing}/>{remote&&!locked&&unsaved&&<IButton label="共有表に保存" icon={Save} disabled={writing||refreshNeeded} onClick={saveShared}/>}</nav></header>
  {remote&&<div className="share-status">{locked?"閲覧のみ":unsaved?"未保存の変更":"共有中"}</div>}
  {error&&<div className="notice" role="alert">{error}{refreshNeeded&&<Button variant="outline" onClick={()=>open({type:"reload"})}><RotateCw/>最新版</Button>}{!refreshNeeded&&<IButton label="閉じる" icon={X} onClick={()=>setError("")}/>}</div>}
  {persistError&&<p className="notice" role="alert">このブラウザに保存できません。閉じる前にMarkdownを書き出してください。</p>}

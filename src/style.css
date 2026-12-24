@@ -13,7 +13,7 @@
 .main-head,.headline,.tools,.pool-head,.actions,.dialog-heading,.rank-order,.rank-order>div,.colors{display:flex;align-items:center}
 .main-head{justify-content:space-between;gap:16px;padding-bottom:20px;margin-bottom:24px;border-bottom:1px solid #424445}
 .brand-mark{width:clamp(32px,5vw,48px);height:auto;flex:none}.headline{gap:clamp(6px,1.2vw,12px);min-width:0}.headline h1{font-size:clamp(27px,3vw,40px);letter-spacing:-.035em;line-height:1.15;font-weight:690;overflow-wrap:anywhere}
-.subtle,.tools,.row-more{color:#B4B6B7}.subtle{opacity:1}.subtle:hover,.subtle:focus-visible{opacity:1}.tools{gap:2px;flex-shrink:0;flex-wrap:wrap}.tool-sep{height:16px;width:1px;background:#3c3c3c;margin:0 4px}
+.subtle,.tools,.row-more{color:#B4B6B7}.subtle{opacity:1}.subtle:hover,.subtle:focus-visible{opacity:1}.tools{gap:2px;flex-shrink:0;flex-wrap:wrap;max-width:100%;justify-content:flex-end}.history-tools{display:flex;align-items:center;gap:inherit;flex-shrink:0}.tool-sep{height:16px;width:1px;background:#3c3c3c;margin:0 4px}
 .board{border:1px solid #424445;border-radius:12px;overflow:hidden;background:#272829}.empty-board{display:none}
 .tier-row{display:grid;grid-template-columns:clamp(64px,9vw,90px) minmax(0,1fr);min-height:clamp(64px,7.5vw,78px)}.tier-row+.tier-row{border-top:1px solid #424445}
 .rank-label{margin:10px 0 10px 10px;border-radius:7px;display:grid;place-items:center;min-width:0;text-align:center;font-size:clamp(19px,2.5vw,26px);font-weight:680;line-height:1.2;letter-spacing:-.035em;padding:8px 5px;overflow-wrap:anywhere}
