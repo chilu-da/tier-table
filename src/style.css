@@ -57,3 +57,5 @@ button.item-chip,.touch-ghost{-webkit-user-select:none;user-select:none;-webkit-
 @media (prefers-reduced-motion:no-preference) {
   .item-chip,.row-content,.pool,.entry-field button {transition:background-color 200ms ease,border-color 200ms ease;}
 }
+
+.tools button.new-board{width:auto;padding-inline:12px;flex-shrink:0}
