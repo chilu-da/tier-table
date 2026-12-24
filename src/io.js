@@ -130,7 +130,7 @@ export function parsePastedMarkdown(source) {
   return {mode:"replace",board:parseMarkdown(lines.join("\n"))};
 }
 
-const FACE = '"Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif';
+const FACE = '"Chilu UI JP", "Noto Sans JP", "Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif';
 const font = (size, weight) => `${weight} ${size}px ${FACE}`;
 const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter("ja", { granularity:"grapheme" }) : null;
 function wrap(ctx, text, maxWidth) {
@@ -166,7 +166,7 @@ export async function renderPNG(board) {
   let y = pad + title.length * 42 + 24;
   const rows=[];
   const parts=[...board.ranks];
-  if (board.unranked.length) parts.push({name:"未分類", color:"#323236", items:board.unranked});
+  if (board.unranked.length) parts.push({name:"未分類", color:"#3B3C3D", items:board.unranked});
   for (let index=0;index<parts.length;index++) {
     const r=parts[index];
     ctx.font=rankFont;
@@ -192,11 +192,11 @@ export async function renderPNG(board) {
   canvas.width=Math.ceil(W*scale); canvas.height=Math.ceil(H*scale);
   ctx.scale(scale,scale);
   ctx.textBaseline="middle";
-  ctx.fillStyle="#0b0b0c"; ctx.fillRect(0,0,W,H);
-  ctx.font=titleFont; ctx.fillStyle="#fafafa";
+  ctx.fillStyle="#1F2021"; ctx.fillRect(0,0,W,H);
+  ctx.font=titleFont; ctx.fillStyle="#FFFFFF";
   title.forEach((l,k)=>ctx.fillText(l,pad,pad+20+42*k));
   for (const row of rows) {
-    ctx.fillStyle="#1b1b1f";ctx.fillRect(laneX,row.y,laneW,row.height);
+    ctx.fillStyle="#272829";ctx.fillRect(laneX,row.y,laneW,row.height);
     ctx.fillStyle=row.color;ctx.fillRect(pad,row.y,labelW,row.height);
     ctx.fillStyle=ink(row.color);ctx.font=rankFont;ctx.textAlign="center";
     const firstY=row.y+(row.height-(row.label.length-1)*29)/2;
@@ -204,9 +204,9 @@ export async function renderPNG(board) {
     ctx.textAlign="left";ctx.font=itemFont;
     for (const c of row.chips) {
       const cy=row.y+c.y;
-      ctx.fillStyle="#29292e";ctx.fillRect(c.x,cy,c.width,c.height);
-      ctx.strokeStyle="#45454c";ctx.lineWidth=1;ctx.strokeRect(c.x+0.5,cy+0.5,c.width-1,c.height-1);
-      ctx.fillStyle="#fafafa";
+      ctx.fillStyle="#343638";ctx.fillRect(c.x,cy,c.width,c.height);
+      ctx.strokeStyle="#505254";ctx.lineWidth=1;ctx.strokeRect(c.x+0.5,cy+0.5,c.width-1,c.height-1);
+      ctx.fillStyle="#FFFFFF";
       c.lines.forEach((l,k)=>ctx.fillText(l,c.x+12,cy+20+k*25));
     }
   }

@@ -1,7 +1,7 @@
 import React,{useEffect,useState,useRef} from "react";
 import {createRoot} from "react-dom/client";
 import {Dialog} from "radix-ui";
-import {ImageDown,FileDown,FileUp,Pencil,Plus,MoreHorizontal,X,ArrowUp,ArrowDown,Trash2,Inbox,Save,RotateCw,GripVertical,Undo2,ChevronDown} from "lucide-react";
+import {Image as ImageDown,FileArrowDown as FileDown,FileArrowUp as FileUp,PencilSimple as Pencil,Plus,DotsThree as MoreHorizontal,X,ArrowUp,ArrowDown,Trash as Trash2,Tray as Inbox,FloppyDisk as Save,ArrowClockwise as RotateCw,DotsSixVertical as GripVertical,ArrowUUpLeft as Undo2,CaretDown as ChevronDown} from "@phosphor-icons/react";
 import {bindTouchDrag} from "./touch-drag";
 import {SharedLoader,Share,api} from "./shared";
 import {Button} from "./components/ui/button";
@@ -73,7 +73,7 @@ function App({remote=null,onRemote}){
  const exportFile=async type=>{try{setBusy(true);setError("");const blob=type==="png"?await renderPNG(board):new Blob([serializeMarkdown(board)],{type:"text/markdown;charset=utf-8"});download(blob,fileName(board.title)+"."+type);}catch(err){setError(err.message||"ファイルを書き出せませんでした。");}finally{setBusy(false);}};
  const dtitle=dlg?({title:"表の名前",item:"項目を編集",rank:dlg.id?"ランクを編集":"ランクを追加",remove:"項目を削除",removeRank:"ランクを削除",import:"表を読み込む",reload:"最新版を読み込む",readMd:"Markdownを読み込む",writeMd:"Markdownを書き出す"})[dlg.type]:"";
  return <main className="app-shell" ref={shell}>
- <header className="main-head"><div className="headline"><h1>{board.title}</h1>{!locked&&<IButton disabled={writing} label="表の名前を変更" icon={Pencil} className="subtle" onClick={()=>open({type:"title",name:board.title})}/>}</div>
+ <header className="main-head"><div className="headline"><img className="brand-mark" src="/brand.svg" width="48" height="48" alt=""/><h1>{board.title}</h1>{!locked&&<IButton disabled={writing} label="表の名前を変更" icon={Pencil} className="subtle" onClick={()=>open({type:"title",name:board.title})}/>}</div>
  <nav className="tools" aria-label="ファイル操作">{!locked&&<IButton label="元に戻す" icon={Undo2} disabled={!undo.length||writing} onClick={()=>{if(remote)setUnsaved(true);setBoard(undo.at(-1));setUndo(undo.slice(0,-1));}}/>}<span className="tool-sep" aria-hidden="true"/>{!locked&&<IButton disabled={writing} label="Markdownを読み込む" icon={FileUp} onClick={()=>open({type:"readMd",text:"",problem:""})}/>}<IButton label="Markdownを書き出す" icon={FileDown} onClick={()=>open({type:"writeMd",text:serializeMarkdown(board),copied:false,problem:""})}/><IButton label="PNG画像を書き出す" icon={ImageDown} disabled={busy} onClick={()=>exportFile("png")}/><Share board={board} remote={remote} onRemote={onRemote} dirty={unsaved||writing}/>{remote&&!locked&&unsaved&&<IButton label="共有表に保存" icon={Save} disabled={writing||refreshNeeded} onClick={saveShared}/>}</nav></header>
  {remote&&<div className="share-status">{locked?"閲覧のみ":unsaved?"未保存の変更":"共有中"}</div>}
  {error&&<div className="notice" role="alert">{error}{refreshNeeded&&<Button variant="outline" onClick={()=>open({type:"reload"})}><RotateCw/>最新版</Button>}{!refreshNeeded&&<IButton label="閉じる" icon={X} onClick={()=>setError("")}/>}</div>}

@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from "react";
 import {Dialog} from "radix-ui";
-import {Link2,X,Copy,ExternalLink,Check} from "lucide-react";
+import {Link as Link2,X,Copy,ArrowSquareOut as ExternalLink,Check} from "@phosphor-icons/react";
 import {Button} from "./components/ui/button";
 import {Input} from "./components/ui/input";
 import {isBoard} from "./board";
