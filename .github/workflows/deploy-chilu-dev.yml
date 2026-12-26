@@ -69,6 +69,11 @@ jobs:
             if (listing !== 'none' && !Array.isArray(data.result)) throw new Error('Unexpected list result at ' + path);
             // Page-number metadata is required for paginated endpoints. Routes are documented as unpaginated.
             const i = data.result_info;
+            if (nullEnvelope) {
+              const allowed = new Set(['page','count','total_count','per_page','total_pages']);
+              if (!i || typeof i !== 'object' || Array.isArray(i) || Object.keys(i).some(k => !allowed.has(k)))
+                throw new Error('Unexpected Workers pagination metadata at ' + path);
+            }
             if (listing === 'paged' || i !== undefined) {
               const n = data.result?.length;
               if (!Array.isArray(data.result) || !i || i.page !== 1 || i.count !== n || i.total_count !== n ||
