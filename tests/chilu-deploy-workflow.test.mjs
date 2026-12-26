@@ -2,6 +2,8 @@ import {strict as assert} from 'node:assert';
 import {readFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {test} from 'node:test';
+import {createHash} from 'node:crypto';
+import {verifyRelease,exactHome} from '../.github/scripts/chilu-release-check.mjs';
 
 const wf = readFileSync(new URL('../.github/workflows/deploy-chilu-dev.yml', import.meta.url), 'utf8');
 const extract = marker => {
@@ -12,7 +14,7 @@ const extract = marker => {
   return wf.split(start)[1].split(end)[0].replace(/^ {10}/gm, '');
 };
 const preflight = extract('CHILU_PREFLIGHT');
-const release = extract('CHILU_RELEASE');
+const verifyWorkflow = readFileSync(new URL('../.github/workflows/verify-chilu-dev.yml', import.meta.url), 'utf8');
 const app = preflight.match(/host = '([^']+)\.chilu\.dev', worker = '([^']+)'/)?.[2];
 assert.ok(['plot','tier-table'].includes(app));
 const isPlot = app === 'plot';
@@ -35,7 +37,6 @@ const bindings = {bindings:[{name:'DB',type:'d1',database_id:db},{name:'ASSETS',
 const paginated = new Set(['zone','allZones','hostDomains','serviceDomains','workers','dns','wild']);
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
 const execute = new AsyncFunction('process','fetch','writeFileSync','readdirSync', preflight.replace(/^import .*;\n/,''));
-const executeRelease = new AsyncFunction('process','fetch','readFileSync','appendFileSync','crypto',release.replace(/^import .*;\n/,''));
 function context() {
   return {e:{...env},answers:{zone:[structuredClone(z)],allZones:[structuredClone(z)],db:{uuid:db,name:env.EXPECTED_D1_NAME},
     hostDomains:[],serviceDomains:[],workers:[],dns:[],wild:[],routes:[],settings:structuredClone(bindings),
@@ -182,6 +183,7 @@ await test('actual workflow shell syntax / separated write operation guards',()=
   assert.match(wf,/default: preflight/);assert.match(guard,/cat > "\$RUNNER_TEMP\/chilu-preflight\.mjs"/);
   assert.match(migrate,/if: inputs\.operation == 'migrate'/); assert.match(publish,/if: inputs\.operation == 'publish'/);
   assert.match(verify,/if: inputs\.operation == 'publish'/);
+  assert.match(verify,/node \.github\/scripts\/chilu-release-check\.mjs dist/);
   assert.ok(migrate.indexOf('time-travel info')<migrate.indexOf('migrations apply'));
   const driftGuard='node "$RUNNER_TEMP/chilu-preflight.mjs"';
   assert.ok(migrate.lastIndexOf(driftGuard)>migrate.indexOf('time-travel info')&&migrate.lastIndexOf(driftGuard)<migrate.indexOf('migrations apply'));
@@ -194,35 +196,145 @@ await test('actual workflow shell syntax / separated write operation guards',()=
     assert.equal(parsed.status,0,parsed.stderr);
   }
 });
+await test('standalone verify workflow is fixed-target and contains no deploy or Cloudflare credentials',()=>{
+  assert.match(verifyWorkflow,/workflow_dispatch:/);
+  assert.match(verifyWorkflow,/permissions:\n  contents: read/);
+  assert.match(verifyWorkflow,/if: github\.ref == 'refs\/heads\/main'/);
+  assert.match(verifyWorkflow,/ref: 32945c8b4c9338a698966de633e9ccb7276c77aa/);
+  assert.match(verifyWorkflow,/node \.github\/scripts\/chilu-release-check\.mjs release-source\/dist/);
+  assert.equal([...verifyWorkflow.matchAll(/persist-credentials: false/g)].length,2);
+  assert.ok(!/\b(?:secrets|wrangler|account_id|storage_id|operation|inputs|api_token)\b/i.test(verifyWorkflow));
+  assert.ok(!verifyWorkflow.includes('workflow_run:'));
+});
+const fixedAssetPaths=['/favicon.svg','/assets/app.js','/assets/app.css','/brand.svg','/ui-jp.woff'];
+const baseHtml='<!doctype html><html><head><title>Tier表</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body>x<noscript>JavaScript</noscript></body></html>\n';
+const missingBoard='/api/boards/'+'a'.repeat(32);
+const networkError = code => Object.assign(new TypeError('fetch failed'),{cause:{code}});
 function releaseContext() {
-  const origin='https://'+host;
-  const ico=isPlot?'/assets/brand/plot-tab-dark-v3.png':'/favicon.svg',script='/assets/app.js';
-  const html='<html><title>'+app+'</title><link rel="icon" href="'+ico+'"><script type="module" src="'+script+'"></script>'+(isPlot?'<script src="/assets/brand/plot-favicon-v3.js"></script>':'')+'</html>';
-  return {origin,ico,script,html,live:html,badAsset:false,authEnabled:true,anonStatus:401,apiStatus:404,summary:''};
+  return {html:baseHtml,live:baseHtml,apiStatus:404,homeStatus:200,badAsset:'',apiType:'application/json',
+    requests:[],sleeps:[],clock:0,summary:'',faults:{},elapsed:{},cancels:0};
 }
-async function runRelease(change) {
+function prepareRelease(change) {
   const c=releaseContext();change?.(c);
   const read=(path,encoding)=>path==='dist/index.html'?c.html:Buffer.from('valid-'+path);
-  const fetch=async (path,options)=>{
-    const u=new URL(path);assert.equal(u.origin,c.origin);
-    if(u.pathname==='/')return {ok:true,headers:new Headers({'content-type':'text/html'}),text:async()=>c.live};
-    if(u.pathname==='/auth/status')return {ok:true,headers:new Headers({'content-type':'application/json'}),json:async()=>({enabled:c.authEnabled})};
-    if(u.pathname==='/api/session')return {status:c.anonStatus};
-    if(u.pathname.startsWith('/api/boards/'))return {status:c.apiStatus,headers:new Headers({'content-type':'application/json'})};
-    const asset=Buffer.from(c.badAsset&&u.pathname===c.ico?'wrong bytes':'valid-dist'+u.pathname);
-    return {ok:true,arrayBuffer:async()=>asset};
+  const response=(status,type,text,raw)=>({status,ok:status>=200&&status<300,headers:new Headers({'content-type':type}),
+    text:async()=>text,arrayBuffer:async()=>raw,body:{cancel:async()=>{c.cancels++}}});
+  const fetcher=async (path,options)=>{
+    const u=new URL(path);assert.equal(u.origin,'https://tier-table.chilu.dev');
+    assert.equal(options.method,'GET');assert.equal(options.redirect,'error');assert.equal(options.cache,'no-store');assert.ok(options.signal);
+    c.requests.push(u.pathname);c.clock+=c.elapsed[u.pathname]??0;
+    const f=c.faults[u.pathname]?.shift();
+    if(f?.error)throw f.error;
+    if(f?.status)return response(f.status,'text/plain','transient',Buffer.from('transient'));
+    if(u.pathname==='/'){
+      const r=response(c.homeStatus,'text/html',c.live);
+      if(f?.bodyError)r.text=async()=>{throw f.bodyError};
+      return r;
+    }
+    if(u.pathname===missingBoard)return response(c.apiStatus,c.apiType,'{}');
+    assert.ok(fixedAssetPaths.includes(u.pathname));
+    const raw=Buffer.from(c.badAsset===u.pathname?'wrong bytes':'valid-dist'+u.pathname);
+    const r=response(200,'application/octet-stream','',raw);
+    if(f?.bodyError)r.arrayBuffer=async()=>{throw f.bodyError};
+    return r;
   };
-  await executeRelease({env:{GITHUB_STEP_SUMMARY:'mock-summary'}},fetch,read,(p,s)=>{assert.equal(p,'mock-summary');c.summary+=s},globalThis.crypto);
-  return c.summary;
+  const action=()=>verifyRelease({distRoot:'dist',summary:'mock-summary',fetcher,readFile:read,
+    appendFile:(p,s)=>{assert.equal(p,'mock-summary');c.summary+=s},sleep:async ms=>{c.sleeps.push(ms);c.clock+=ms},
+    now:()=>c.clock,makeId:()=> 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'});
+  return {c,action};
 }
-await test('publish automated smoke runs against matching root, title, assets and favicon',async()=>{
-  const summary=await runRelease();assert.match(summary,/Automated checks passed/);
-  if(isPlot)assert.match(summary,/Final release NOT verified/);
+async function runRelease(change) {
+  const a=prepareRelease(change);await a.action();return a.c.summary;
+}
+await test('publish automated smoke compares exact root, all fixed build assets, favicon and read-only D1 API',async()=>{
+  const a=prepareRelease();let r=await a.action();assert.equal(r.retries,0);assert.equal(r.hadPinnedBeacon,false);
+  assert.match(a.c.summary,/Automated checks passed/);
+  assert.deepEqual(a.c.requests,['/',...fixedAssetPaths,missingBoard]);
 });
-await test('publish rejects wrong title',()=>assert.rejects(runRelease(c=>c.live=c.live.replace('<title>'+app+'</title>','<title>wrong</title>'))));
-await test('publish rejects wrong favicon link',()=>assert.rejects(runRelease(c=>c.live=c.live.replace(c.ico,'/wrong.svg'))));
-await test('publish rejects changed favicon bytes',()=>assert.rejects(runRelease(c=>c.badAsset=true)));
-if(isPlot){
-  await test('publish rejects non-boolean enabled auth',()=>assert.rejects(runRelease(c=>c.authEnabled='true')));
-  await test('publish rejects anonymous API access',()=>assert.rejects(runRelease(c=>c.anonStatus=200)));
-}else await test('publish rejects broken non-mutating D1 API read',()=>assert.rejects(runRelease(c=>c.apiStatus=500)));
+await test('publish rejects wrong title',async()=>{
+  const a=prepareRelease(c=>c.live=c.live.replace('Tier表','wrong'));await assert.rejects(a.action());
+  assert.deepEqual(a.c.requests,['/']);assert.deepEqual(a.c.sleeps,[]);
+});
+await test('publish rejects wrong favicon link',()=>assert.rejects(runRelease(c=>c.live=c.live.replace('/favicon.svg','/wrong.svg'))));
+for(const asset of fixedAssetPaths)await test('publish refuses changed build asset '+asset,async()=>{
+  const a=prepareRelease(c=>c.badAsset=asset);await assert.rejects(a.action());
+  assert.equal(a.c.requests.filter(p=>p===asset).length,1);assert.deepEqual(a.c.sleeps,[]);
+});
+await test('publish rejects unknown module and classic script',async()=>{
+  for(const tag of ['<script type="module" src="https://not-approved.test/a.js"></script>','<script>alert(1)</script>']){
+    const a=prepareRelease(c=>c.live=c.live.replace('</body>',tag+'</body>'));await assert.rejects(a.action());
+    assert.deepEqual(a.c.sleeps,[]);
+  }
+});
+await test('publish rejects broken non-mutating D1 API read',async()=>{
+  const a=prepareRelease(c=>c.apiStatus=500);await assert.rejects(a.action());assert.equal(a.c.requests.at(-1),missingBoard);
+  assert.equal(a.c.requests.filter(p=>p===missingBoard).length,1);assert.deepEqual(a.c.sleeps,[]);
+});
+await test('publish rejects non-JSON board 404',async()=>{
+  const a=prepareRelease(c=>c.apiType='text/html');await assert.rejects(a.action());assert.deepEqual(a.c.sleeps,[]);
+});
+for(const status of [400,401,403,404,429,500,501])await test('home HTTP '+status+' fails immediately without retry',async()=>{
+  const a=prepareRelease(c=>c.homeStatus=status);await assert.rejects(a.action());assert.deepEqual(a.c.requests,['/']);assert.deepEqual(a.c.sleeps,[]);
+});
+await test('unrecognized network error, TLS failure, and redirect fail immediately',async()=>{
+  for(const error of [networkError('CERT_HAS_EXPIRED'),new TypeError('unexpected redirect'),new Error('other')]){
+    const a=prepareRelease(c=>c.faults['/']=[{error}]);await assert.rejects(a.action());assert.deepEqual(a.c.requests,['/']);assert.deepEqual(a.c.sleeps,[]);
+  }
+});
+await test('ENOTFOUND and temporary DNS retry, then exact content required',async()=>{
+  const a=prepareRelease(c=>c.faults['/']=[{error:networkError('ENOTFOUND')},{error:networkError('EAI_AGAIN')}]);
+  const r=await a.action();assert.equal(r.retries,2);assert.deepEqual(a.c.sleeps,[1000,2000]);
+  assert.equal(a.c.requests.filter(p=>p==='/').length,3);
+});
+for(const status of [502,503,504,520,521,522,523,524])await test('explicit transient HTTP '+status+' retries once',async()=>{
+  const a=prepareRelease(c=>c.faults['/']=[{status}]);let r=await a.action();assert.equal(r.retries,1);assert.deepEqual(a.c.sleeps,[1000]);assert.equal(a.c.cancels,1);
+});
+await test('transient body read retries even after successful headers',async()=>{
+  const a=prepareRelease(c=>c.faults['/assets/app.js']=[{bodyError:networkError('UND_ERR_SOCKET')}]);
+  const r=await a.action();assert.equal(r.retries,1);assert.equal(a.c.requests.filter(p=>p==='/assets/app.js').length,2);
+});
+await test('retry cannot hide a subsequent 200 content mismatch',async()=>{
+  const a=prepareRelease(c=>{c.faults['/']=[{status:503}];c.live=c.html.replace('Tier表','wrong')});await assert.rejects(a.action());
+  assert.equal(a.c.requests.length,2);assert.deepEqual(a.c.sleeps,[1000]);
+});
+await test('retry limited to five total attempts on a target',async()=>{
+  const a=prepareRelease(c=>c.faults['/']=Array.from({length:6},()=>({error:networkError('ENOTFOUND')})));await assert.rejects(a.action());
+  assert.equal(a.c.requests.length,5);assert.deepEqual(a.c.sleeps,[1000,2000,4000,8000]);assert.equal(a.c.summary,'');
+});
+await test('global 60-second deadline prevents further requests even when each path recovers',async()=>{
+  const a=prepareRelease(c=>{c.elapsed['/']=59000;c.faults['/']=[{status:503}]});await assert.rejects(a.action());
+  assert.equal(a.c.requests.length,1);assert.deepEqual(a.c.sleeps,[]);
+});
+// Exact synthetic fixture for the observed Cloudflare tag. Production uses only its fixed token hash.
+const fakeToken='0123456789abcdef0123456789abcdef', fakeHash=createHash('sha256').update(fakeToken).digest('hex');
+const cfSrc='https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092';
+const cfSri='sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==';
+const cfTag='<script type="module" src="'+cfSrc+'" integrity="'+cfSri+'" crossorigin="anonymous" data-cf-beacon=\'{"version":"2024.11.0","token":"'+fakeToken+'","r":1,"spa":2}\'></script>';
+const insertBeforeBody=(html,tag)=>html.replace('</body>',tag+'</body>');
+await test('exact HTML check accepts absent beacon and only one exact pinned synthetic beacon',()=>{
+  assert.equal(exactHome(baseHtml,baseHtml),false);
+  assert.equal(exactHome(insertBeforeBody(baseHtml,cfTag+'\n'),baseHtml,fakeHash),true);
+  // The synthetic token is not the site's production pin; live verification must reject it.
+  assert.throws(()=>exactHome(insertBeforeBody(baseHtml,cfTag+'\n'),baseHtml));
+  assert.throws(()=>exactHome(insertBeforeBody(baseHtml,cfTag),baseHtml,fakeHash),'missing observed final LF');
+  assert.throws(()=>exactHome(baseHtml.replace('</head>',cfTag+'\n</head>'),baseHtml,fakeHash),'wrong observed position');
+});
+await test('pin does not permit unknown scripts, extra attributes, changed SRI/version/site token or HTML edits',()=>{
+  const changed=[
+    cfTag.replace(cfSrc,'https://other.example/beacon.min.js'),
+    cfTag.replace(cfSrc,cfSrc+'-different'),
+    cfTag.replace(cfSri,'sha512-invalid'),
+    cfTag.replace(fakeToken,'a'.repeat(32)),
+    cfTag.replace('2024.11.0','2024.12.0'),
+    cfTag.replace('"r":1','"r":"1"'),
+    cfTag.replace('"spa":2','"spa":false'),
+    cfTag.replace('"spa":2','"spa":2,"token":"'+fakeToken+'"'),
+    cfTag.replace('crossorigin="anonymous"','crossorigin="anonymous" defer'),
+    cfTag.replace('type="module"','type="module" type="text/javascript"'),
+    cfTag.replace('</script>','x</script>'),
+    cfTag+cfTag,
+    cfTag+'<script type="module" src="/unknown.js"></script>',
+  ];
+  for(const tag of changed)assert.throws(()=>exactHome(insertBeforeBody(baseHtml,tag+'\n'),baseHtml,fakeHash));
+  assert.throws(()=>exactHome(insertBeforeBody(baseHtml,cfTag+'\n').replace('Tier表','wrong'),baseHtml,fakeHash));
+});

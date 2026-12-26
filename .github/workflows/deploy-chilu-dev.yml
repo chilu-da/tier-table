@@ -216,35 +216,4 @@ jobs:
           npx --yes wrangler@4.171.0 deploy --config wrangler.chilu-dev.json --keep-vars --message "chilu.dev ${GITHUB_SHA}"
       - name: Verify published home, build, favicon, and non-mutating access
         if: inputs.operation == 'publish'
-        run: |
-          node --input-type=module <<'CHILU_RELEASE'
-          import {readFileSync, appendFileSync} from 'node:fs';
-          const origin = 'https://tier-table.chilu.dev';
-          const built = readFileSync('dist/index.html','utf8');
-          const title = h => h.match(/<title[^>]*>[\s\S]*?<\/title>/i)?.[0];
-          const attr = (tag, key) => tag.match(new RegExp('\\b' + key + '\\s*=\\s*["\\\']([^"\\\']+)["\\\']', 'i'))?.[1];
-          const relIcon = h => [...h.matchAll(/<link\b[^>]*>/gi)].map(m => m[0]).filter(t => attr(t,'rel') === 'icon').map(t => attr(t,'href'));
-          const moduleSources = h => [...h.matchAll(/<script\b[^>]*>/gi)].map(m => m[0]).filter(t => attr(t,'type') === 'module').map(t => attr(t,'src'));
-          const page = await fetch(origin + '/', {redirect:'error',cache:'no-store'});
-          if (page.ok !== true || !page.headers.get('content-type')?.includes('text/html')) throw new Error('Expected app home page status and content type');
-          const html = await page.text();
-          const icons = relIcon(built);
-          const modules = moduleSources(built);
-          if (!title(built) || title(html) !== title(built) || icons.length !== 1 || !icons[0] || relIcon(html).join() !== icons.join() ||
-              !modules.length || modules.some(src => !src) || moduleSources(html).join() !== modules.join())
-            throw new Error('The published home title, favicon link or module script differs from the build');
-          const checkAsset = async path => {
-            const url = new URL(path, origin);
-            if (url.origin !== origin || !/^(\/assets\/[A-Za-z0-9_./-]+|\/favicon\.svg)$/.test(url.pathname) ||
-                url.pathname.split('/').includes('..')) throw new Error('Unexpected build asset path');
-            const expected = readFileSync('dist' + url.pathname);
-            const response = await fetch(url.href, {redirect:'error',cache:'no-store'});
-            if (response.ok !== true || !expected.equals(Buffer.from(await response.arrayBuffer()))) throw new Error('Published asset differs from the build: ' + url.pathname);
-          };
-          for (const path of [...icons,...modules]) await checkAsset(path);
-          // A random missing board exercises the Worker + D1 read path without writing user data.
-          const id = crypto.randomUUID().replaceAll('-', '');
-          const response = await fetch(origin + '/api/boards/' + id, {redirect:'error',cache:'no-store'});
-          if (response.status !== 404 || !response.headers.get('content-type')?.includes('application/json')) throw new Error('Expected API JSON 404 from a missing board');
-          appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'Automated checks passed: home, title, build assets, favicon, and non-mutating board API read. Keep the old URL accessible; local browser data is origin-specific.\n');
-          CHILU_RELEASE
+        run: node .github/scripts/chilu-release-check.mjs dist

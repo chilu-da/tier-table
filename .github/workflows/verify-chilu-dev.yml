@@ -1,0 +1,36 @@
+name: Verify deployed Tier Table (read-only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tier-table-chilu-dev
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout verification code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test exact verification code (synthetic API only)
+        run: node --test tests/chilu-deploy-workflow.test.mjs
+      - name: Checkout exact deployed source (run 52024053146)
+        uses: actions/checkout@v4
+        with:
+          ref: 32945c8b4c9338a698966de633e9ccb7276c77aa
+          path: release-source
+          persist-credentials: false
+      - name: Build the deployed source locally
+        working-directory: release-source
+        run: |
+          npm ci
+          npm run build
+      - name: Verify only fixed public Tier Table URL and non-mutating board read
+        run: node .github/scripts/chilu-release-check.mjs release-source/dist
