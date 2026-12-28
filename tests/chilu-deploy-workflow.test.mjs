@@ -36,7 +36,14 @@ const worker = {id:wid,name:app,references:{domains:[{id:domainId,hostname:host,
 const bindings = {bindings:[{name:'DB',type:'d1',database_id:db},{name:'ASSETS',type:'assets'}]};
 const paginated = new Set(['zone','allZones','hostDomains','serviceDomains','workers','dns','wild']);
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
-const execute = new AsyncFunction('process','fetch','writeFileSync','readdirSync', preflight.replace(/^import .*;\n/,''));
+// Only the opaque provider metadata key is substituted in the in-memory
+// fixture. The real immutable account/zone/Worker/record pins remain exact.
+const managedAccount='7f8c51064926b430c21ea0198dd7782b', managedZone='acf425b3fd4eca77ab7871dc6b473ad7', managedWorker='584d991eb98c4c7cb5bef905501a43c6', managedDnsId='008f8d19fba14177cc9cf252d27bff73';
+const providerHash='1450b2c47da500eb236b1af62f412dcd2dd5e09f52fbf011eeaa72b489b434b2', mockProviderKey='synthetic_provider_only';
+const mockProviderHash=createHash('sha256').update(JSON.stringify([mockProviderKey])).digest('hex');
+for (const pin of [managedAccount,managedZone,managedWorker,managedDnsId,providerHash]) assert.equal(preflight.split(pin).length,2);
+const execute = new AsyncFunction('process','fetch','writeFileSync','readdirSync','createHash',
+  preflight.replace(providerHash,mockProviderHash).replace(/^import .*;\n/gm,''));
 function context() {
   return {e:{...env},answers:{zone:[structuredClone(z)],allZones:[structuredClone(z)],db:{uuid:db,name:env.EXPECTED_D1_NAME},
     hostDomains:[],serviceDomains:[],workers:[],dns:[],wild:[],routes:[],settings:structuredClone(bindings),
@@ -48,12 +55,25 @@ function existing(c) {
   c.answers.serviceDomains=[structuredClone(domain)];
   c.answers.workers=[structuredClone(worker)];
 }
+function managed(c) {
+  c.e.DESTINATION_ACCOUNT_ID=c.e.EXPECTED_ACCOUNT_ID=managedAccount;
+  c.e.EXPECTED_WORKER_ID=managedWorker;
+  c.answers.zone=c.answers.allZones=[{...z,id:managedZone,account:{id:managedAccount}}];
+  const d={...domain,zone_id:managedZone};
+  c.answers.hostDomains=[structuredClone(d)];
+  c.answers.serviceDomains=[structuredClone(d)];
+  c.answers.workers=[{...structuredClone(worker),id:managedWorker,references:{...worker.references,domains:[{id:domainId,hostname:host,zone_id:managedZone}]}}];
+  const rec={id:managedDnsId,name:host,type:'AAAA',content:'100::',proxied:true,proxiable:true,ttl:1,
+    meta:{read_only:true,[mockProviderKey]:'synthetic-value'}};
+  c.answers.dns=[structuredClone(rec)];c.answers.dnsDirect=structuredClone(rec);
+}
 function keyFor(url) {
   const p=url.pathname;
   if(p.endsWith('/zones')) return url.searchParams.has('name')?'zone':'allZones';
   if(p.endsWith('/workers/domains')) return url.searchParams.has('hostname')?'hostDomains':'serviceDomains';
   if(p.endsWith('/workers/workers')) return 'workers';
   if(p.endsWith('/dns_records')) return url.searchParams.get('name.exact')==='*.chilu.dev'?'wild':'dns';
+  if(p.endsWith('/dns_records/'+managedDnsId)) return 'dnsDirect';
   if(p.endsWith('/workers/routes')) return 'routes';
   if(p.endsWith('/settings')) return 'settings';
   if(p.endsWith('/subdomain')) return 'subdomain';
@@ -80,7 +100,7 @@ async function attempt(change) {
     if(c.override[k]) body=c.override[k](body);
     return {ok:!c.blocked,status:c.blocked?403:200,json:async()=>body};
   };
-  const action=()=>execute({env:c.e},fetch,(path,value)=>{assert.equal(path,'wrangler.chilu-dev.json');cfg=JSON.parse(value)},()=>['0001.sql']);
+  const action=()=>execute({env:c.e},fetch,(path,value)=>{assert.equal(path,'wrangler.chilu-dev.json');cfg=JSON.parse(value)},()=>['0001.sql'],createHash);
   return {c,action,config:()=>cfg};
 }
 async function allow(name, change) {
@@ -162,6 +182,45 @@ await deny('workers.dev enabled',c=>{existing(c);c.answers.subdomain.enabled=tru
 await deny('previews unknown',c=>{existing(c);delete c.answers.subdomain.previews_enabled});
 await deny('extra account zone',c=>{existing(c);c.answers.allZones.push({...z,id:'a'.repeat(32),name:'other.dev'})});
 await deny('explicit DNS record',c=>c.answers.dns=[{name:host,type:'CNAME'}]);
+await test('existing verified provider-managed DNS allows only exact read-only list and direct proofs',async()=>{
+  const a=await attempt(managed);await a.action();assert.equal(a.config().account_id,managedAccount);
+  assert.equal(a.config().routes[0].pattern,host);assert.equal(a.config().d1_databases[0].database_id,db);
+  assert.equal(a.c.requests.filter(k=>k==='dnsDirect').length,1);
+  assert.ok(!a.c.requests.includes('wild')&&!a.c.requests.includes('query'));
+});
+await allow('established exact managed DNS permits publish schema SELECT only',c=>{managed(c);c.e.RELEASE_OPERATION='publish';});
+for(const [label,change] of [
+  ['unverified account',c=>{c.e.DESTINATION_ACCOUNT_ID=c.e.EXPECTED_ACCOUNT_ID=account;c.answers.zone[0].account.id=account;}],
+  ['unverified zone',c=>{c.answers.zone[0].id=zone;c.answers.hostDomains[0].zone_id=zone;c.answers.serviceDomains[0].zone_id=zone;c.answers.workers[0].references.domains[0].zone_id=zone;}],
+  ['unverified Worker',c=>{c.e.EXPECTED_WORKER_ID=wid;c.answers.workers[0].id=wid;}],
+  ['NEW Worker',c=>{c.e.EXPECTED_WORKER_ID='NEW';c.answers.workers=[];c.answers.hostDomains=[];c.answers.serviceDomains=[];}],
+  ['no existing domain',c=>{c.answers.hostDomains=[];c.answers.serviceDomains=[];c.answers.workers[0].references.domains=[];}],
+  ['unrelated record ID',c=>c.answers.dns[0].id='1'.repeat(32)],
+  ['extra record',c=>c.answers.dns.push({...c.answers.dns[0],id:'1'.repeat(32)})],
+  ['ordinary AAAA',c=>c.answers.dns[0].content='2001:db8::1'],
+  ['wrong record name',c=>c.answers.dns[0].name='other.chilu.dev'],
+  ['wrong type',c=>c.answers.dns[0].type='CNAME'],
+  ['not proxied',c=>c.answers.dns[0].proxied=false],
+  ['not proxiable',c=>c.answers.dns[0].proxiable=false],
+  ['wrong TTL',c=>c.answers.dns[0].ttl=60],
+  ['locked field appears',c=>c.answers.dns[0].locked=false],
+  ['no metadata',c=>delete c.answers.dns[0].meta],
+  ['not provider-read-only',c=>c.answers.dns[0].meta.read_only=false],
+  ['unknown provider key',c=>c.answers.dns[0].meta={read_only:true,other:'x'}],
+  ['routing metadata',c=>c.answers.dns[0].meta={read_only:true,shadowed_by:'x'}],
+  ['extra metadata',c=>c.answers.dns[0].meta.extra='x'],
+  ['non-string opaque metadata',c=>c.answers.dns[0].meta[mockProviderKey]=true],
+  ['direct result missing',c=>c.answers.dnsDirect=null],
+  ['direct identity mismatch',c=>c.answers.dnsDirect.id='1'.repeat(32)],
+  ['direct core mismatch',c=>c.answers.dnsDirect.content='2001:db8::1'],
+  ['direct locked field',c=>c.answers.dnsDirect.locked=false],
+  ['direct metadata changed',c=>c.answers.dnsDirect.meta[mockProviderKey]='changed'],
+  ['direct metadata missing',c=>delete c.answers.dnsDirect.meta],
+  ['direct API errors',c=>c.override.dnsDirect=b=>({...b,errors:[{code:1}]})],
+  ['foreign normal route',c=>c.answers.routes=[{pattern:host+'/*',script:'foreign'}]],
+  ['migration not authorized by managed DNS exception',c=>c.e.RELEASE_OPERATION='migrate'],
+]) await deny('provider-managed DNS rejects '+label,c=>{managed(c);change(c);});
+
 await deny('wildcard DNS',c=>c.answers.wild=[{name:'*.chilu.dev',type:'A'}]);
 await deny('foreign route intercepts target',c=>c.answers.routes=[{pattern:'https://*.chilu.dev/*',script:'foreign'}]);
 await deny('same Worker legacy ordinary route',c=>c.answers.routes=[{pattern:'legacy.chilu.dev/*',script:app}]);

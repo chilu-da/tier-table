@@ -48,6 +48,7 @@ jobs:
         run: |
           cat > "$RUNNER_TEMP/chilu-preflight.mjs" <<'CHILU_PREFLIGHT'
           import { writeFileSync, readdirSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
           const account = process.env.DESTINATION_ACCOUNT_ID;
           const storage = process.env.DESTINATION_STORAGE_ID;
           const token = process.env.CLOUDFLARE_API_TOKEN;
@@ -143,7 +144,30 @@ jobs:
               throw new Error('Additional or ambiguous zones may have normal routes to this Worker; manual review required');
           }
           const dns = await paged('/zones/' + zoneId + '/dns_records?name.exact=' + host + '&per_page=100');
-          if (!Array.isArray(dns) || dns.length !== 0) throw new Error('An explicit DNS record exists. Stop for human DNS and custom-domain ownership review; never replace it automatically');
+          if (!Array.isArray(dns)) throw new Error('Cannot verify DNS records');
+          if (dns.length !== 0) {
+            // Established Custom Domain only: the provider-managed synthetic AAAA was
+            // independently verified by the read-only DNS diagnostic. Never accept
+            // ordinary records, a new Worker/domain, or an unverified DNS identity.
+            const fail = () => { throw new Error('An explicit DNS record exists. Stop for human DNS and custom-domain ownership review; never replace it automatically'); };
+            if (account !== '7f8c51064926b430c21ea0198dd7782b' || zoneId !== 'acf425b3fd4eca77ab7871dc6b473ad7' ||
+                expectedWorker !== '584d991eb98c4c7cb5bef905501a43c6' || names.length !== 1 || names[0].id !== expectedWorker ||
+                domains.length !== 1 || serviceDomains.length !== 1 || dns.length !== 1 ||
+                !['preflight', 'publish'].includes(process.env.RELEASE_OPERATION)) fail();
+            const rec = dns[0];
+            if (rec?.id !== '008f8d19fba14177cc9cf252d27bff73' || rec.name !== host || rec.type !== 'AAAA' || rec.content !== '100::' ||
+                rec.proxied !== true || rec.proxiable !== true || rec.ttl !== 1 || Object.hasOwn(rec, 'locked')) fail();
+            const rd = await request('/zones/' + zoneId + '/dns_records/' + rec.id);
+            const plain = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+            const fields = ['id','name','type','content','proxied','proxiable','ttl','locked'];
+            const meta = rec.meta, unknown = plain(meta) ? Object.keys(meta).filter(k => k !== 'read_only').sort() : [];
+            const sorted = v => JSON.stringify(Object.entries(v).sort(([a],[b]) => a.localeCompare(b)));
+            if (!plain(rd) || Object.hasOwn(rd, 'locked') || !fields.every(k => rd[k] === rec[k]) ||
+                !plain(meta) || meta.read_only !== true || Object.keys(meta).length !== 2 || unknown.length !== 1 ||
+                createHash('sha256').update(JSON.stringify(unknown)).digest('hex') !== '1450b2c47da500eb236b1af62f412dcd2dd5e09f52fbf011eeaa72b489b434b2' ||
+                !unknown.every(k => !['dead_glue','is_glue','shadowed_by','shadowed_records_count'].includes(k) && typeof meta[k] === 'string') ||
+                !plain(rd.meta) || sorted(meta) !== sorted(rd.meta)) fail();
+          }
           if (!domains.length) {
             const wildcard = await paged('/zones/' + zoneId + '/dns_records?name.exact=' + encodeURIComponent('*.chilu.dev') + '&per_page=100');
             if (!Array.isArray(wildcard) || wildcard.length) throw new Error('New hostname could shadow existing wildcard DNS; manual review required');
