@@ -1,0 +1,45 @@
+name: Diagnose Tier managed DNS (read only)
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'chilu-da/tier-table' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read fixed Tier DNS record metadata
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CHILU_DEPLOY_TOKEN }}
+          VERIFIED_ACCOUNT_ID: ${{ vars.CHILU_VERIFIED_ACCOUNT_ID }}
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash } from 'node:crypto';
+          const account='7f8c51064926b430c21ea0198dd7782b',zone='acf425b3fd4eca77ab7871dc6b473ad7',host='tier-table.chilu.dev',dnsId='008f8d19fba14177cc9cf252d27bff73';
+          if(process.env.VERIFIED_ACCOUNT_ID!==account||!process.env.CLOUDFLARE_API_TOKEN)throw Error('Missing independently verified pins');
+          const origin='https://api.cloudflare.com/client/v4',prefix='/zones/'+zone+'/dns_records';
+          const listPath=prefix+'?name.exact='+encodeURIComponent(host)+'&page=1&per_page=100';
+          const idOk=v=>typeof v==='string'&&/^[0-9a-f]{32}$/.test(v)&&/[1-9a-f]/.test(v);
+          let directPath=null;
+          async function get(path){
+            if(path!==listPath&&(directPath===null||path!==directPath))throw Error('Unexpected diagnostic path');
+            const response=await fetch(origin+path,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+process.env.CLOUDFLARE_API_TOKEN}});
+            const body=await response.json();
+            if(!response.ok||body?.success!==true||!Array.isArray(body.errors)||body.errors.length||!Object.hasOwn(body,'result'))throw Error('Verified read failed HTTP '+response.status);
+            return body;
+          }
+          const a=await get(listPath),rows=a.result,i=a.result_info;
+          if(!Array.isArray(rows)||!i||i.page!==1||i.count!==rows.length||i.total_count!==rows.length||i.total_pages!==1||rows.length!==1)throw Error('Expected exactly one complete pinned-host record');
+          const rec=rows[0];if(rec?.name!==host||rec.id!==dnsId||!idOk(rec.id))throw Error('Unknown expected-host record shape');
+          directPath=prefix+'/'+rec.id;
+          const rd=(await get(directPath)).result;
+          const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+          const sha=v=>createHash('sha256').update(v).digest('hex');
+          const sorted=v=>JSON.stringify(Object.entries(v).sort(([a],[b])=>a.localeCompare(b)));
+          const meta=rec.meta, unknown=plain(meta)?Object.keys(meta).filter(k=>k!=='read_only').sort():[];
+          const fields=['id','name','type','content','proxied','proxiable','ttl','locked'];
+          const known={recordIdPinned:rec.id===dnsId,hostname:rec.name===host,typeAAAA:rec.type==='AAAA',typeWorker:String(rec.type).toUpperCase()==='WORKER',contentSynthetic:rec.content==='100::',contentWorker:rec.content==='tier-table',proxied:rec.proxied===true,proxiable:rec.proxiable===true,ttlOne:rec.ttl===1,lockedMissing:!Object.hasOwn(rec,'locked')&&!Object.hasOwn(rd,'locked'),
+            exactCore:plain(rd)&&fields.every(k=>rd[k]===rec[k]),hasMeta:plain(meta),readOnly:plain(meta)&&meta.read_only===true,metaCount:plain(meta)?Object.keys(meta).length:null,unknownCount:unknown.length,
+            unknownKeyHash:sha(JSON.stringify(unknown)),opaqueStrings:unknown.every(k=>typeof meta[k]==='string'),noRoutingMeta:unknown.every(k=>!['dead_glue','is_glue','shadowed_by','shadowed_records_count'].includes(k)),exactMeta:plain(meta)&&plain(rd?.meta)&&sorted(meta)===sorted(rd.meta)};
+          console.log('DNS-PROOF '+JSON.stringify(known));
+          JS
