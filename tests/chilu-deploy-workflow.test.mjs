@@ -208,11 +208,14 @@ await test('standalone verify workflow is fixed-target and contains no deploy or
 });
 const fixedAssetPaths=['/favicon.svg','/assets/app.js','/assets/app.css','/brand.svg','/ui-jp.woff'];
 const baseHtml='<!doctype html><html><head><title>Tier表</title><link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body>x<noscript>JavaScript</noscript></body></html>\n';
+const compatIconPaths=["/favicon.ico?v=efd7fb2ef0","/favicon-efd7fb2ef0-16.png","/favicon-efd7fb2ef0-32.png","/favicon-efd7fb2ef0-64.png","/favicon-efd7fb2ef0-128.png","/apple-touch-icon.png?v=efd7fb2ef0","/favicon.ico","/apple-touch-icon.png"];
+const compatHtml=baseHtml.replace('<link rel="icon" href="/favicon.svg">',"<link rel=\"icon\" href=\"/favicon.svg\"><link rel=\"icon\" type=\"image/x-icon\" sizes=\"16x16 32x32 48x48\" href=\"/favicon.ico?v=efd7fb2ef0\"><link rel=\"icon\" type=\"image/png\" sizes=\"16x16\" href=\"/favicon-efd7fb2ef0-16.png\"><link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/favicon-efd7fb2ef0-32.png\"><link rel=\"icon\" type=\"image/png\" sizes=\"64x64\" href=\"/favicon-efd7fb2ef0-64.png\"><link rel=\"icon\" type=\"image/png\" sizes=\"128x128\" href=\"/favicon-efd7fb2ef0-128.png\"><link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/apple-touch-icon.png?v=efd7fb2ef0\">");
+const iconType=path=>path.split('?')[0].endsWith('.ico')?'image/x-icon':'image/png';
 const missingBoard='/api/boards/'+'a'.repeat(32);
 const networkError = code => Object.assign(new TypeError('fetch failed'),{cause:{code}});
 function releaseContext() {
   return {html:baseHtml,live:baseHtml,apiStatus:404,homeStatus:200,badAsset:'',apiType:'application/json',
-    requests:[],sleeps:[],clock:0,summary:'',faults:{},elapsed:{},cancels:0};
+    requests:[],sleeps:[],clock:0,summary:'',faults:{},elapsed:{},cancels:0,badMime:''};
 }
 function prepareRelease(change) {
   const c=releaseContext();change?.(c);
@@ -222,8 +225,8 @@ function prepareRelease(change) {
   const fetcher=async (path,options)=>{
     const u=new URL(path);assert.equal(u.origin,'https://tier-table.chilu.dev');
     assert.equal(options.method,'GET');assert.equal(options.redirect,'error');assert.equal(options.cache,'no-store');assert.ok(options.signal);
-    c.requests.push(u.pathname);c.clock+=c.elapsed[u.pathname]??0;
-    const f=c.faults[u.pathname]?.shift();
+    const request=u.pathname+u.search;c.requests.push(request);c.clock+=c.elapsed[request]??0;
+    const f=c.faults[request]?.shift();
     if(f?.error)throw f.error;
     if(f?.status)return response(f.status,'text/plain','transient',Buffer.from('transient'));
     if(u.pathname==='/'){
@@ -232,9 +235,10 @@ function prepareRelease(change) {
       return r;
     }
     if(u.pathname===missingBoard)return response(c.apiStatus,c.apiType,'{}');
-    assert.ok(fixedAssetPaths.includes(u.pathname));
-    const raw=Buffer.from(c.badAsset===u.pathname?'wrong bytes':'valid-dist'+u.pathname);
-    const r=response(200,'application/octet-stream','',raw);
+    assert.ok(fixedAssetPaths.includes(request)||compatIconPaths.includes(request));
+    const raw=Buffer.from(c.badAsset===request?'wrong bytes':'valid-dist'+u.pathname);
+    const type=compatIconPaths.includes(request)?iconType(request):'application/octet-stream';
+    const r=response(200,c.badMime===request?'text/html':type,'',raw);
     if(f?.bodyError)r.arrayBuffer=async()=>{throw f.bodyError};
     return r;
   };
@@ -250,6 +254,21 @@ await test('publish automated smoke compares exact root, all fixed build assets,
   const a=prepareRelease();let r=await a.action();assert.equal(r.retries,0);assert.equal(r.hadPinnedBeacon,false);
   assert.match(a.c.summary,/Automated checks passed/);
   assert.deepEqual(a.c.requests,['/',...fixedAssetPaths,missingBoard]);
+});
+await test('compatibility favicon release checks exact fixed physical links, bytes and MIME including bare fallbacks',async()=>{
+  const a=prepareRelease(c=>{c.html=c.live=compatHtml});
+  await a.action();assert.deepEqual(a.c.requests,['/',...fixedAssetPaths,...compatIconPaths,missingBoard]);
+});
+await test('compatibility favicon release rejects incomplete or unapproved links',async()=>{
+  const a=prepareRelease(c=>{c.html=c.live=compatHtml.replace('/favicon-efd7fb2ef0-16.png','/not-approved.png')});
+  await assert.rejects(a.action(),/Unexpected trusted release build/);assert.deepEqual(a.c.requests,[]);
+});
+for(const href of compatIconPaths)await test('compatibility favicon rejects stale bytes or nonimage MIME '+href,async()=>{
+  for(const field of ['badAsset','badMime']){
+    const a=prepareRelease(c=>{c.html=c.live=compatHtml;c[field]=href});
+    await assert.rejects(a.action(),/Published favicon status, content type, or bytes differ/);
+    assert.equal(a.c.requests.filter(p=>p===href).length,1);assert.deepEqual(a.c.sleeps,[]);
+  }
 });
 await test('publish rejects wrong title',async()=>{
   const a=prepareRelease(c=>c.live=c.live.replace('Tier表','wrong'));await assert.rejects(a.action());

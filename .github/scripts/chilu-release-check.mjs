@@ -96,7 +96,10 @@ export async function verifyRelease({
   const attr = (tag,key) => tag.match(new RegExp('\\b'+key+'\\s*=\\s*["\\\']([^"\\\']+)["\\\']','i'))?.[1];
   const links = (h,rel) => [...h.matchAll(/<link\b[^>]*>/gi)].map(m=>m[0]).filter(t=>attr(t,'rel')===rel).map(t=>attr(t,'href'));
   const moduleSources = h => [...h.matchAll(/<script\b[^>]*>/gi)].map(m=>m[0]).filter(t=>attr(t,'type')==='module').map(t=>attr(t,'src'));
-  if(!title(built) || links(built,'icon').join()!=='/favicon.svg' ||
+  const iconLinks = links(built,'icon'), touchLinks=links(built,'apple-touch-icon');
+  const legacyIcons = iconLinks.join() === '/favicon.svg' && touchLinks.length===0;
+  const compatibleIcons = iconLinks.join() === "/favicon.svg,/favicon.ico?v=efd7fb2ef0,/favicon-efd7fb2ef0-16.png,/favicon-efd7fb2ef0-32.png,/favicon-efd7fb2ef0-64.png,/favicon-efd7fb2ef0-128.png" && touchLinks.join() === "/apple-touch-icon.png?v=efd7fb2ef0";
+  if(!title(built) || !(legacyIcons||compatibleIcons) ||
       links(built,'stylesheet').join()!=='/assets/app.css' || moduleSources(built).join()!=='/assets/app.js')
     throw new Error('Unexpected trusted release build entrypoints');
   const html=await get(origin+'/',async r=>{
@@ -112,6 +115,28 @@ export async function verifyRelease({
       if(r.status!==200 || r.ok!==true || !expected.equals(Buffer.from(await r.arrayBuffer())))
         throw new Error('Published asset differs from the build: '+path);
     });
+  }
+  if(compatibleIcons){
+    // Fixed physical favicon URLs, including the browser fallback paths and cache-versioned links.
+    const iconAssets = [
+      ['/favicon.ico?v=efd7fb2ef0', /^image\/(?:x-icon|vnd\.microsoft\.icon)\b/i],
+      ['/favicon-efd7fb2ef0-16.png', /^image\/png\b/i],
+      ['/favicon-efd7fb2ef0-32.png', /^image\/png\b/i],
+      ['/favicon-efd7fb2ef0-64.png', /^image\/png\b/i],
+      ['/favicon-efd7fb2ef0-128.png', /^image\/png\b/i],
+      ['/apple-touch-icon.png?v=efd7fb2ef0', /^image\/png\b/i],
+      ['/favicon.ico', /^image\/(?:x-icon|vnd\.microsoft\.icon)\b/i],
+      ['/apple-touch-icon.png', /^image\/png\b/i],
+    ];
+    for (const [href,type] of iconAssets) {
+      const expected=readFile(join(distRoot,new URL(href,origin).pathname.slice(1)));
+      if(!expected.length) throw new Error('Empty required build favicon: '+href);
+      await get(origin+href,async r=>{
+        if(r.status!==200 || r.ok!==true || !type.test(r.headers.get('content-type')||'') ||
+            !expected.equals(Buffer.from(await r.arrayBuffer())))
+          throw new Error('Published favicon status, content type, or bytes differ from the build: '+href);
+      });
+    }
   }
   // Read-only D1 request: fixed route with a random, nonexistent board; never create/modify one.
   const id=makeId().replaceAll('-','');
